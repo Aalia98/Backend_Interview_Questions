@@ -48,9 +48,93 @@
 
 - A composite index is an index on multiple columns. I create one when my queries filter on those columns together, for example an index on user_id and status instead of two separate indexes. The column order matters because of the leftmost prefix rule.
 
-# Leftmost prefix rule?
+# Leftmost prefix rule: Given an index on (A, B, C), will the index be used for a query with a `WHERE B = ?` clause? Why or why not?
 
-- 
+- No, the index will not be used for a query that filters only on b. A composite index on (a, b, c) follows the leftmost prefix rule. It is sorted by a first, then b within each a, then c. So it helps only when the query starts from the leftmost column: a, a and b, or a, b and c. If a is missing, MySQL cannot jump into the index, so it does a full scan. That is why the column order in a composite index should match the query patterns.
+
+# The query is: WHERE a = ? AND b = ?. Will an index be used? The whole index or just a part of it?
+
+- Yes, the index is used, but only partially. Since a is the leftmost column, MySQL uses the index to find the rows with that a value. But b is missing from the query, so the index cannot help with c. The c condition is checked after reading those rows.
+
+# There is an index on (A, B) on the table. Query: `SELECT A, B FROM users WHERE A = ?`. Will MySQL read the actual rows from the table, or will the answer be retrieved directly from the index?
+
+- No, MySQL does not need to read the table. All the columns in the query, a and b, are inside the index, so the result comes from the index itself. This is called a covering index, and it avoids extra table lookups.
+
+# Why does an index not get used for `WHERE title LIKE '%task%'`, while it does get used for `WHERE title LIKE 'task%'`?
+
+- With LIKE 'task%', the prefix is known, so MySQL can use the B-tree index to jump to that range. With LIKE '%task%', the leading wildcard means the value can start with anything, so the sorted order does not help and MySQL has to scan every row.
+
+# What is the difference between a unique index and a normal index? Which one is used in your 'title-unique' design?
+
+- Both indexes make lookups fast. The difference is that a UNIQUE index also enforces a rule: it does not allow duplicate values, and the database returns an error if you try to insert one. A normal index only speeds up searches and allows duplicates. In my task table, the title_key column has a UNIQUE index, so a duplicate title returns 409 Task already exists.
+
+# Why isn't the 'unique' constraint applied directly to the 'title' field? Why was it applied to 'title_key' instead?
+
+- I put the UNIQUE index on title_key, not on title. title_key is a normalized copy of the title, in lowercase and trimmed. So 'Buy Milk' and 'buy milk' become the same key, and the database rejects the second one as a duplicate. The title column keeps the user's original text for display.
+
+# When does MySQL itself choose to ignore an index? For instance, when a column contains very few distinct values ​​(such as 'break'/'done' in a 'status' column).
+
+- MySQL may ignore an index when the column has low cardinality. For example, with a status column that has only two or three values, a query returns a large share of the rows. Using the index and then reading each row from the table costs more than a full scan, so the optimizer chooses the full scan. That is why I did not create an index on the status column.
+
+# Indexes are not free—what is the impact on insert, update, and delete operations? Why?
+
+- Indexes are not free. They speed up reads, but they slow down writes. Every INSERT, UPDATE or DELETE must also update every index on that table. So more indexes mean slower writes and more storage. That is why we create indexes only for columns we actually search, filter or join on.
+
+# Why does an index require extra storage? Where is it actually stored?
+
+- An index is a separate B-Tree structure stored on disk, alongside the table data. It holds a copy of the indexed column values and pointers to the actual rows. Because it duplicates part of the data, every extra index uses more disk space. Index pages also take space in memory when they are used.
+
+# Why is it a bad idea to add an index to every column?
+
+- Indexing every column is a bad idea for three reasons. First, every INSERT, UPDATE or DELETE must update all the indexes, so writes become slow. Second, each index takes extra disk space and memory. Third, too many indexes can confuse the query optimizer, and it may pick a poor one. So we index only the columns used in WHERE, JOIN or ORDER BY, and we avoid low-cardinality columns like gender.
+
+# Mention 2–3 situations where an index should not be created?
+
+- We should not create an index in these cases. First, when the table is small, because a full scan is already fast and the index only adds overhead. Second, when the column has low cardinality, like a status with only two or three values, because the database will often ignore the index. Third, when the table has very heavy writes and few reads, because every write has to update the index too.
+
+# Why is the benefit of an index less significant on a very small table?
+
+- If a table is very small, the database can read the whole table quickly. So an index does not help much. Using the index first can even take more time. Indexes are useful when the table is big.
+
+# A query is running slowly. What steps would you take to address it?
+
+- First, I run EXPLAIN on the query. I check whether it does a full table scan, which index it uses, and how many rows it scans. Second, I look at the query itself: the WHERE, JOIN and ORDER BY columns, and whether a function on a column or a LIKE '%text' is stopping the index. Third, I add an index or rewrite the query. Then I run EXPLAIN again to confirm it is faster. I always measure first, I do not guess.
+
+# The table contains millions of rows. You need to filter by 'status' and also sort by 'created_at'. How would you approach indexing?
+
+- I would create a composite index on (status, created_at). The query filters by status, so status comes first. Inside each status value, the rows are already sorted by created_at, so the database does not need a separate sort. A single index on status alone is weak because it has low cardinality, but combined with created_at it works well on a table with lakhs of rows. Then I check with EXPLAIN.
+
+# 'Type=all' appeared in the explanation. What does that mean, and what will you do now?
+
+- type ALL means a full table scan. MySQL reads every row, and no index is used. First, I check the WHERE column and whether it already has an index. If it does, I check why it is not used, for example a function on the column, a LIKE with a leading wildcard, or a low-selectivity column. If there is no index, I create one on the right column. Then I run EXPLAIN again and the type should change to ref or range with fewer rows. A full scan is fine on a small table, or when the query needs most of the rows.
+
+# How does an index work internally?
+
+- An index is a separate B-Tree data structure, and it stays sorted. Each node has keys, and the leaf level stores the values with pointers to the actual rows. When I search, the database starts from the root and at every level it skips most of the data, so even with one crore rows it needs only three or four jumps. In InnoDB, the primary key is the clustered index, which means the table data itself is stored in that order. A secondary index stores the primary key in its leaf, and from there the database goes to the row. The trade-off is that reads become fast, but writes become slower because the tree must be updated, and it also uses extra storage.
+
+# There are a high number of duplicate values ​​in a column (low selectivity). Is it worth creating an index? Why?
+
+- No, an index on a low-selectivity column is usually not worth it. Selectivity means distinct values divided by total rows. If one value is in about 50 percent of the rows, the index still makes the database read half the table, so the optimizer prefers a full scan. Such a column is useful only as part of a composite index, for example status with created_at.
+
+# Your gate/tasks currently fetch all rows at once. What problems might arise if the number of tasks reaches 100,000, and how would you address them?
+
+- If we have one lakh tasks, returning all of them in one response is a problem. The database has to read and send a lot of data, the JSON response becomes very heavy, the Go server uses a lot of memory, and the client becomes slow or may even crash. The fix is pagination. I would add page and limit parameters, for example GET /tasks?page=2&limit=50, and use LIMIT and OFFSET in the query. For very large data, I would use cursor or keyset pagination, like WHERE id is greater than the last seen id, ORDER BY id, LIMIT 50, because OFFSET gets slower as it grows. The id column is indexed, so this stays fast.
+
+# Does an index store null values?
+
+- Yes, B-Tree indexes store NULL values, and IS NULL queries can use them.
+
+# If you apply a function to a column in a `WHERE` clause (e.g., `LOWER(title)`), what happens to the index?
+
+- The index is bypassed, because MySQL has to run the function on every row, which means a full scan. I would apply the function to the value, not the column.
+
+# Can a query use more than one index?
+
+- Yes, MySQL can combine indexes using index merge, and different tables in a join can use different indexes.
+
+# In InnoDB, is an index on a foreign key created automatically, or does it have to be created manually?
+
+- InnoDB creates an index on the foreign key column automatically if there is none.
 
 # 2. Why do we need indexes?
 
